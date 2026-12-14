@@ -27,7 +27,7 @@ private final class MenuPanel: NSPanel {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let session = Session()
-    private let panel = MenuPanel(contentRect: .zero, styleMask: [.borderless],
+    private let panel = MenuPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                   backing: .buffered, defer: false)
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private var observer: AnyCancellable?
@@ -52,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.title = "Caffeinate"
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.delegate = self
+        panel.hidesOnDeactivate = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -62,6 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let button = status.button else { return }
         button.target = self
         button.action = #selector(toggle)
+        // Toggle on press, before button tracking can dismiss the panel on release.
+        button.sendAction(on: .leftMouseDown)
         observer = session.$isRunning.sink { running in
             let label = running ? "Caffeinate — active" : "Caffeinate"
             button.image = NSImage(systemSymbolName: running ? "cup.and.saucer.fill" : "cup.and.saucer",
@@ -101,7 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
               let screen = bar.screen ?? NSScreen.main else { return }
         let anchor = bar.convertToScreen(button.convert(button.bounds, to: nil))
         panel.setFrame(Panel.placement(in: screen.visibleFrame, below: anchor), display: true)
-        NSApp.activate(ignoringOtherApps: true)
+        // Take keyboard focus without racing an application activation.
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(nil)
     }
