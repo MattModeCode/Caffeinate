@@ -11,9 +11,9 @@ extension Color {
     static let ink = Color(0x191728)
 }
 
-// The landscape is rendered once on a 180 × 90 pixel grid. Only the lights,
-// reflections and smoke need to be redrawn while the popover is visible.
-private struct Lake {
+// The landscape is rendered once on a 180 × 90 pixel grid. The lights,
+// reflections and smoke are blended over copies of it to make a looping clip.
+struct Lake {
     var pixels = [UInt32](repeating: 0, count: 180 * 90)
     var seed: UInt32 = 42
 
@@ -39,7 +39,44 @@ private struct Lake {
         }
     }
 
-    mutating func draw() -> CGImage {
+    // 12 seconds at 8 frames per second. Every motion below repeats within the loop.
+    static let frameCount = 96
+
+    func frame(_ index: Int) -> Lake {
+        var lake = self
+        let t = Double(index) / 8
+        for (x,y) in [(21,29),(67,32),(89,22),(102,37),(156,21),(12,39)] {
+            let v = (1 + sin(t * 2 * .pi / 3 + Double(x))) / 2
+            lake.glow(x-1,y,3,1,v)
+            lake.glow(x,y-1,1,3,v)
+        }
+        for i in 0..<4 {
+            let j = (Int(t*5)+i*5)%20
+            lake.glow(139+j/4+Int(sin(Double(j)*0.6)*2),33-j,2+j/6,3,0.54-Double(j)/40)
+        }
+        for i in 0..<8 {
+            let x = (i%2 == 0 ? 40 : 122) + Int(sin(t * .pi / 3 + Double(i))*5)
+            lake.glow(x,67+i*2,4+i%4,1,0.45)
+        }
+        return lake
+    }
+
+    // Blends cream over the pixels already there.
+    mutating func glow(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ alpha: Double) {
+        for j in y..<(y+h) where (0..<90).contains(j) {
+            for i in x..<(x+w) where (0..<180).contains(i) {
+                let old = UInt32(bigEndian: pixels[j*180+i])
+                var mixed: UInt32 = 0xFF
+                for shift: UInt32 in [16, 8, 0] {
+                    let from = Double(old >> shift & 255), to = Double(0xFFF2DD >> shift & 255)
+                    mixed = mixed << 8 | UInt32(from + (to - from) * alpha)
+                }
+                pixels[j*180+i] = mixed.bigEndian
+            }
+        }
+    }
+
+    mutating func draw() {
         let sky: [UInt32] = [
             0x1D1B35,0x211E40,0x27224B,0x302757,0x3B3067,0x4B387B,0x62458D,
             0x80529A,0xA25E9D,0xCC719E,0xED8895,0xFFA58A,0xFFC58C
@@ -93,6 +130,9 @@ private struct Lake {
                 if random(4) == 0 { box(x,y-random(5),1,1,0xAE6282) }
             }
         }
+    }
+
+    var image: CGImage {
         let data = pixels.withUnsafeBytes { Data($0) }
         return CGImage(width: 180, height: 90, bitsPerComponent: 8, bitsPerPixel: 32,
                        bytesPerRow: 720, space: CGColorSpaceCreateDeviceRGB(),
@@ -139,40 +179,43 @@ private struct Lake {
 
 struct Night: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private static let lake: CGImage = {
-        var scene = Lake()
-        return scene.draw()
-    }()
 
     var body: some View {
-        Image(decorative: Self.lake, scale: 1)
-            .interpolation(.none).resizable()
-            .overlay {
-                TimelineView(.animation(minimumInterval: 1/8, paused: reduceMotion)) { frame in
-                    let t = reduceMotion ? 0 : frame.date.timeIntervalSinceReferenceDate
-                    Canvas { context, _ in
-                        context.scaleBy(x: 2, y: 2)
-                        func dot(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ alpha: Double) {
-                            context.fill(Path(CGRect(x: x, y: y, width: w, height: h)),
-                                         with: .color(Color.cream.opacity(alpha)))
-                        }
-                        for (x,y) in [(21,29),(67,32),(89,22),(102,37),(156,21),(12,39)] {
-                            let v = (1 + sin(t * 2 + Double(x))) / 2
-                            dot(x-1,y,3,1,v)
-                            dot(x,y-1,1,3,v)
-                        }
-                        for i in 0..<4 {
-                            let j = (Int(t*5)+i*5)%20
-                            dot(139+j/4+Int(sin(Double(j)*0.6)*2),33-j,2+j/6,3,0.54-Double(j)/40)
-                        }
-                        for i in 0..<8 {
-                            let x = (i%2 == 0 ? 40 : 122) + Int(sin(t+Double(i))*5)
-                            dot(x,67+i*2,4+i%4,1,0.45)
-                        }
-                    }
-                }
-            }
+        Scene(animated: !reduceMotion)
             .frame(width: 360, height: 180)
             .accessibilityHidden(true)
+    }
+}
+
+// Core Animation plays the clip outside the app, so an open panel does no work per frame.
+private struct Scene: NSViewRepresentable {
+    let animated: Bool
+    private static let lake: Lake = {
+        var lake = Lake()
+        lake.draw()
+        return lake
+    }()
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let layer = CALayer()
+        layer.magnificationFilter = .nearest
+        layer.contents = Self.lake.frame(0).image
+        view.layer = layer
+        view.wantsLayer = true
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        view.layer?.removeAllAnimations()
+        guard animated else { return }
+        let clip = CAKeyframeAnimation(keyPath: "contents")
+        clip.values = (0..<Lake.frameCount).map { Self.lake.frame($0).image }
+        clip.calculationMode = .discrete
+        clip.duration = Double(Lake.frameCount) / 8
+        clip.repeatCount = .infinity
+        clip.isRemovedOnCompletion = false
+        clip.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 8, preferred: 8)
+        view.layer?.add(clip, forKey: nil)
     }
 }

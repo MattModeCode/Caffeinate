@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import Combine
 
-private final class MenuPanel: NSPanel {
+final class MenuPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     // A digit typed after clicking a field replaces its pair of digits.
     // Wait until key-down so the field editor has finished tracking the click.
@@ -21,6 +21,12 @@ private final class MenuPanel: NSPanel {
     }
 
     override func cancelOperation(_ sender: Any?) { orderOut(nil) }
+
+    // SwiftUI keeps laying out and animating a hidden window, so drop its content.
+    override func orderOut(_ sender: Any?) {
+        super.orderOut(sender)
+        contentView = nil
+    }
 }
 
 @main
@@ -42,13 +48,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installShortcuts()
-        let content = NSHostingView(rootView: GeometryReader { [session] geometry in
-            Panel(session: session)
-                .scaleEffect(min(geometry.size.width / Panel.size.width,
-                                 geometry.size.height / Panel.size.height))
-                .frame(width: geometry.size.width, height: geometry.size.height)
-        })
-        content.sizingOptions = []
         panel.title = "Caffeinate"
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.delegate = self
@@ -58,8 +57,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.hasShadow = true
         panel.level = .popUpMenu
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        panel.contentView = content
-        panel.setContentSize(Panel.size)
         guard let button = status.button else { return }
         button.target = self
         button.action = #selector(toggle)
@@ -99,11 +96,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
 
+    private func makeContent() -> NSView {
+        let content = NSHostingView(rootView: GeometryReader { [session] geometry in
+            Panel(session: session)
+                .scaleEffect(min(geometry.size.width / Panel.size.width,
+                                 geometry.size.height / Panel.size.height))
+                .frame(width: geometry.size.width, height: geometry.size.height)
+        })
+        content.sizingOptions = []
+        return content
+    }
+
     private func show() {
         guard let button = status.button, let bar = button.window,
               let screen = bar.screen ?? NSScreen.main else { return }
         let anchor = bar.convertToScreen(button.convert(button.bounds, to: nil))
         panel.setFrame(Panel.placement(in: screen.visibleFrame, below: anchor), display: true)
+        if !panel.isVisible {
+            panel.contentView = makeContent()
+            // Size the content first: focusing a field at zero scale crashes AppKit.
+            panel.layoutIfNeeded()
+        }
         // Take keyboard focus without racing an application activation.
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(nil)

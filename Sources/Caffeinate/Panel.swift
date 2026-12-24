@@ -2,7 +2,6 @@ import SwiftUI
 
 struct Panel: View {
     @ObservedObject var session: Session
-    @State private var duration = DurationInput()
     @AppStorage("keepDisplayOn") private var display = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: String?
@@ -24,7 +23,7 @@ struct Panel: View {
             Night().overlay(alignment: .top) { header }
             Group {
                 if session.isRunning {
-                    countdown
+                    TimelineView(.periodic(from: session.started, by: 1)) { _ in countdown }
                 } else {
                     setup
                 }
@@ -38,7 +37,7 @@ struct Panel: View {
                     .frame(height: 46)
             }
             .buttonStyle(StartStyle())
-            .disabled(!session.isRunning && duration.seconds == nil)
+            .disabled(!session.isRunning && session.duration.seconds == nil)
             .keyboardShortcut(.defaultAction)
         }
         .padding(.bottom, 20)
@@ -74,17 +73,17 @@ struct Panel: View {
     private var setup: some View {
         VStack(spacing: 0) {
             HStack(spacing: 11) {
-                field("Days", $duration.days, 99)
-                field("Hours", $duration.hours, 23)
-                field("Minutes", $duration.minutes, 59)
+                field("Days", $session.duration.days, 99)
+                field("Hours", $session.duration.hours, 23)
+                field("Minutes", $session.duration.minutes, 59)
             }
             .padding(.top, 8)
             HStack(spacing: 8) {
                 ForEach([15, 30, 60, 120], id: \.self) { minutes in
-                    let selected = duration.seconds == minutes * 60
+                    let selected = session.duration.seconds == minutes * 60
                     Button {
                         focused = nil
-                        duration = DurationInput(hours: String(format: "%02d", minutes/60),
+                        session.duration = DurationInput(hours: String(format: "%02d", minutes/60),
                                                  minutes: String(format: "%02d", minutes%60))
                     } label: {
                         Text(minutes < 60 ? "\(minutes) min" : "\(minutes/60) hr")
@@ -100,8 +99,8 @@ struct Panel: View {
                 }
             }.padding(.top, 14)
             Group {
-                if duration.seconds == nil {
-                    Text([duration.days, duration.hours, duration.minutes].allSatisfy { Int($0.isEmpty ? "0" : $0) == 0 }
+                if session.duration.seconds == nil {
+                    Text([session.duration.days, session.duration.hours, session.duration.minutes].allSatisfy { Int($0.isEmpty ? "0" : $0) == 0 }
                          ? "Enter at least one minute." : "Days 0–99 · Hours 0–23 · Minutes 0–59")
                 } else if let error = session.error {
                     Text(error)
@@ -135,7 +134,7 @@ struct Panel: View {
                     .accessibilityLabel(title)
                     .accessibilityHint("0 to \(limit)")
                     .focused($focused, equals: title)
-                    .onSubmit { if duration.seconds != nil { performAction() } }
+                    .onSubmit { if session.duration.seconds != nil { performAction() } }
                     .onChange(of: focused) { previous, _ in
                         if previous == title, let n = DurationInput.component(value.wrappedValue, limit: limit) {
                             value.wrappedValue = String(format: "%02d", n)
@@ -180,8 +179,6 @@ struct Panel: View {
                 .font(.headline).foregroundStyle(Color.peach)
             Text(days > 0 ? "\(days)d \(time)" : time)
                 .font(.system(size: days > 0 ? 44 : 54, weight: .semibold, design: .rounded).monospacedDigit())
-                .contentTransition(.numericText(countsDown: true))
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: seconds)
                 .accessibilityLabel(Duration.seconds(seconds).formatted(.units(allowed: [.days,.hours,.minutes,.seconds], width: .wide)))
             ProgressView(value: Double(session.remaining), total: Double(max(1, session.total)))
                 .progressViewStyle(.linear)
@@ -196,7 +193,7 @@ struct Panel: View {
         focused = nil
         if session.isRunning {
             session.stop()
-        } else if let seconds = duration.seconds {
+        } else if let seconds = session.duration.seconds {
             session.start(seconds: seconds, display: display)
         }
     }
