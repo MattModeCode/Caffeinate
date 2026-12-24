@@ -25,16 +25,25 @@ struct DurationInput: Equatable {
 @MainActor
 final class Session: ObservableObject {
     @Published private(set) var isRunning = false
-    @Published private(set) var remaining = 0
     @Published private(set) var error: String?
+    // Kept here because the panel is rebuilt each time it opens.
+    @Published var duration = DurationInput()
+    private(set) var started = Date()
     private(set) var display = false
     private(set) var total = 0
     private(set) var process: Process?
-    private var timer: Timer?
+    private var deadline: ContinuousClock.Instant?
+    private var expiry: Task<Void, Never>?
     private let executable: URL
 
     init(executable: URL = URL(fileURLWithPath: "/usr/bin/caffeinate")) {
         self.executable = executable
+    }
+
+    var remaining: Int {
+        guard let deadline else { return 0 }
+        let left = ContinuousClock.now.duration(to: deadline).components
+        return max(0, Int(left.seconds) + (left.attoseconds > 0 ? 1 : 0))
     }
 
     func start(seconds: Int, display: Bool) {
@@ -62,22 +71,16 @@ final class Session: ObservableObject {
         self.display = display
         process = child
         total = seconds
-        remaining = seconds
-        isRunning = true
+        started = Date()
 
-        // Recompute from a continuous deadline so missed ticks never extend the session.
+        // One wake-up at the deadline. The continuous clock also counts time asleep.
         let deadline = ContinuousClock.now + .seconds(seconds)
-        let ticker = Timer(timeInterval: 1, repeats: true) { [weak self] tick in
-            MainActor.assumeIsolated {
-                guard let self, self.timer === tick else { return }
-                let left = ContinuousClock.now.duration(to: deadline).components
-                self.remaining = max(0, Int(left.seconds) + (left.attoseconds > 0 ? 1 : 0))
-                if self.remaining == 0 { self.stop() }
-            }
+        self.deadline = deadline
+        expiry = Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            if !Task.isCancelled { self?.stop() }
         }
-        ticker.fireDate = Date(timeIntervalSinceNow: 1)
-        timer = ticker
-        RunLoop.main.add(ticker, forMode: .common)
+        isRunning = true
     }
 
     func stop() {
@@ -87,10 +90,10 @@ final class Session: ObservableObject {
     }
 
     private func clear() {
-        timer?.invalidate()
-        timer = nil
+        expiry?.cancel()
+        expiry = nil
+        deadline = nil
         process = nil
-        remaining = 0
         isRunning = false
     }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Caffeinate
 
@@ -68,6 +69,30 @@ final class SessionTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(25))
         }
         XCTAssertFalse(child.isRunning)
+    }
+
+    @MainActor
+    func testHiddenPanelReleasesContent() {
+        let panel = MenuPanel(contentRect: CGRect(x: 0, y: 0, width: 40, height: 40),
+                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        weak var content: NSView?
+        autoreleasepool {
+            let view = NSView()
+            content = view
+            panel.contentView = view
+            panel.orderOut(nil)
+        }
+        XCTAssertNil(panel.contentView)
+        XCTAssertNil(content)
+    }
+
+    func testSceneLoopsWithoutASeam() {
+        var lake = Lake()
+        lake.draw()
+        XCTAssertEqual(lake.frame(0).pixels, lake.frame(Lake.frameCount).pixels)
+        XCTAssertNotEqual(lake.frame(0).pixels, lake.frame(1).pixels)
+        XCTAssertTrue(lake.frame(7).pixels.allSatisfy { UInt32(bigEndian: $0) >> 24 == 0xFF })
     }
 
     func testPanelFitsVisibleScreen() {
